@@ -59,3 +59,21 @@ test('already observed proxy close needs no termination request and unknown shut
     assert.throws(() => createFlyRunner({ proxyStopTimeoutMs, spawnImpl: () => child }), /shutdown timeout/);
   }
 });
+
+test('a machine list for a large fleet fits, while runaway output is still cut off', async () => {
+  const MiB = 1024 * 1024;
+  const run = (sizes) => {
+    const child = fakeChild();
+    const result = createFlyRunner({ spawnImpl: () => child }).run(['machine', 'list', '--app', 'synthetic-worker', '--json']);
+    for (const size of sizes) child.stdout.emit('data', Buffer.alloc(size, 0x20));
+    child.emit('close', 0);
+    return { result, child };
+  };
+  // Twenty workers that each carry a ~0.6 MB package, as a FACTORY fleet does.
+  const fleet = run(Array.from({ length: 20 }, () => 613 * 1024));
+  assert.equal((await fleet.result).length, 20 * 613 * 1024);
+  assert.equal(fleet.child.killCalls, 0);
+  const runaway = run([60 * MiB, 5 * MiB]);
+  await assert.rejects(runaway.result, /machine list exceeded the output limit/);
+  assert.equal(runaway.child.killCalls, 1);
+});
